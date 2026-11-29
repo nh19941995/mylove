@@ -1217,7 +1217,14 @@ function illustratedCover(s,aspect){
  const draw=(ctx,w,h)=>{
   leatherGround(ctx,w,h);
   const wide=aspect>1;
-  if(loaded){const scale=wide?h/loaded.height:Math.max(w/loaded.width,h/loaded.height),iw=loaded.width*scale,ih=loaded.height*scale;ctx.drawImage(loaded,wide?w-iw:(w-iw)/2,(h-ih)/2,iw,ih);}
+  if(loaded){
+   ctx.save();
+   // The 90-degree book's hinge runs across its long edge. Rotate the complete
+   // portrait artwork into that cover, rather than placing it on half the face.
+   if(wide){ctx.translate(w/2,h/2);ctx.rotate(-PI/2);const scale=Math.max(h/loaded.width,w/loaded.height),iw=loaded.width*scale,ih=loaded.height*scale;ctx.drawImage(loaded,-iw/2,-ih/2,iw,ih);}
+   else{const scale=Math.max(w/loaded.width,h/loaded.height),iw=loaded.width*scale,ih=loaded.height*scale;ctx.drawImage(loaded,(w-iw)/2,(h-ih)/2,iw,ih);}
+   ctx.restore();
+  }
   const cx=wide?w*.23:w*.46,area=wide?w*.39:w*.75,top=wide?h*.36:h*.235;
   ctx.fillStyle=s.titleColor||'#38475e';ctx.textAlign='center';ctx.textBaseline='top';
   let size=Math.round(h*(wide?.082:.06)),lines;
@@ -1394,7 +1401,7 @@ function createBookCamera(flat){
  return {pose(progress){
   const t=Math.max(0,Math.min(1,progress)),aspect=stage.clientWidth/stage.clientHeight;
   const fit=Math.max(flat?13.5:17.5,5.1/(Math.tan(PI/9)*aspect)),openDistance=fit/(VIEW_SETTINGS.zoom/100),r=lerp(fit*1.30,openDistance,t);
-  const az=(flat?0:PI)*(1-t)+VIEW_SETTINGS.azimuth*PI/180*t,elevation=lerp(55,VIEW_SETTINGS.elevation,t)*PI/180;
+  const az=(flat?0:PI*1.5)*(1-t)+VIEW_SETTINGS.azimuth*PI/180*t,elevation=lerp(55,VIEW_SETTINGS.elevation,t)*PI/180;
   const target=new T.Vector3(lerp(flat?W/4:0,0,t),lerp(.10,flat?1:2,t),lerp(D/2,flat?D/2:2,t));
   controls.target.copy(target);camera.position.copy(target).add(new T.Vector3(Math.sin(az)*Math.cos(elevation)*r,Math.sin(elevation)*r,Math.cos(az)*Math.cos(elevation)*r));
   controls.minAzimuthAngle=-Infinity;controls.maxAzimuthAngle=Infinity;controls.minDistance=fit*.55;controls.maxDistance=fit*1.6;
