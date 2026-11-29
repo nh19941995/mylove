@@ -1227,7 +1227,7 @@ function illustratedCover(s,aspect){
   if(s.text){ctx.font=Math.round(h*.022)+'px '+THEME.font;ctx.fillText(s.text,cx,top+lines.length*size*1.25+h*.04,area);}
  };
  const tx=canvasTexture(draw,width,height);tx.flipY=false;
- const im=new Image();im.onload=()=>{loaded=im;draw(tx.image.getContext('2d'),width,height);tx.needsUpdate=true;requestRender();};im.src=s.texture;
+ const im=new Image();im.onload=()=>{loaded=im;draw(tx.image.getContext('2d'),width,height);tx.needsUpdate=true;for(const ready of tx.userData.readyCallbacks||[])ready();requestRender();};im.src=s.texture;
  return tx;
 }
 function material(color,map=null,trans=false){return new T.MeshStandardMaterial({color,map,roughness:.85,metalness:0,bumpMap:noise,bumpScale:.009,transparent:trans,opacity:trans?.62:1,depthWrite:!trans,side:T.DoubleSide});}
@@ -1235,21 +1235,30 @@ const leatherMap=canvasTexture((ctx,w,h)=>{leatherGround(ctx,w,h);coverFrame(ctx
 const edgeMat=material(THEME.edge),plain=material(THEME.paper),coverMat=material('#ffffff',leatherMap);
 const giltMat=material(THEME.gilt);giltMat.metalness=.45;giltMat.roughness=.5;
 const bindingMat=material(THEME.binding);
-function decorateSpine(mesh,length,radius,centerU){
- // Approved artwork, centred on the outward cylinder meridian. Original PNG
- // includes an unused black strip on the right; crop only this empty margin.
- const art=BOOK_CONFIG.spine,circumference=2*PI*radius;
- const map=canvasTexture((ctx,w,h)=>{ctx.fillStyle='#080f16';ctx.fillRect(0,0,w,h);},2048,2048);
- const cap=material('#101b27');mesh.material=[material('#ffffff',map),cap,cap];
- const im=new Image();im.onload=()=>{
-  const ctx=map.image.getContext('2d'),w=map.image.width,h=map.image.height;
-  const [sx,sy,sw,sh]=art.crop,pad=.018,drawHeight=h*(1-pad*2);
-  // Use physical arc length for U, preserving the approved image proportions.
-  const drawWidth=(length*(1-pad*2)*sw/sh)/circumference*w;
-  const left=centerU*w-drawWidth/2;
-  ctx.drawImage(im,sx,sy,sw,sh,left,h*pad,drawWidth,drawHeight);
-  map.needsUpdate=true;requestRender();
- };im.src=art.texture;
+function makeBindingRibbon(length,axis){
+ const across=40,along=48,verts=[],uv=[],indices=[];
+ for(let j=0;j<=along;j++)for(let i=0;i<=across;i++){verts.push(0,0,0);uv.push(i/across,j/along);}
+ for(let j=0;j<along;j++)for(let i=0;i<across;i++){const k=j*(across+1)+i;indices.push(k,k+1,k+across+1,k+1,k+across+2,k+across+1);}
+ const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(verts,3));g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));g.setIndex(indices);
+ const art=BOOK_CONFIG.spine,map=canvasTexture((ctx,w,h)=>{ctx.fillStyle=THEME.cover;ctx.fillRect(0,0,w,h);},512,2048);
+ const im=new Image();im.onload=()=>{const ctx=map.image.getContext('2d'),w=map.image.width,h=map.image.height;ctx.drawImage(im,...art.crop,0,0,w,h);
+  // Recolour only the dark leather, retaining the approved gold tooling.
+  const pixels=ctx.getImageData(0,0,w,h),d=pixels.data;
+  for(let i=0;i<d.length;i+=4){const r=d[i],gg=d[i+1],bb=d[i+2],lum=(r+gg+bb)/3,gold=Math.max(0,Math.min(1,(r-bb-8)/25)),amount=(1-gold)*Math.max(0,1-lum/180);
+   const light=.72+lum/120;d[i]=r*(1-amount)+32*light*amount;d[i+1]=gg*(1-amount)+61*light*amount;d[i+2]=bb*(1-amount)+88*light*amount;}
+  ctx.putImageData(pixels,0,0);map.needsUpdate=true;requestRender();};im.src=art.texture;
+ const m=new T.Mesh(g,material('#ffffff',map));m.castShadow=true;m.receiveShadow=true;m.frustumCulled=false;book.add(m);
+ m.userData={length,axis,across,along};return m;
+}
+function positionBindingRibbon(mesh,A,B,bulge){
+ const {length,axis,across,along}=mesh.userData,p=mesh.geometry.attributes.position;
+ const da=B[0]-A[0],db=B[1]-A[1],distance=Math.hypot(da,db),sign=axis==='x'?1:-1;
+ const na=distance>1e-6?sign*db/distance:0,nb=distance>1e-6?-sign*da/distance:-1;
+ for(let j=0;j<=along;j++)for(let i=0;i<=across;i++){
+  const theta=i/across*PI,t=(1-Math.cos(theta))/2,out=bulge*Math.sin(theta),q=A[0]+da*t+na*out,r=A[1]+db*t+nb*out,k=j*(across+1)+i;
+  if(axis==='x')p.setXYZ(k,(j/along-.5)*length,q,r);else p.setXYZ(k,q,r,j/along*length);
+ }
+ p.needsUpdate=true;mesh.geometry.computeVertexNormals();
 }
 
 // Build the thin paper edge around the alpha silhouette, including disconnected
@@ -1385,7 +1394,7 @@ function createBookCamera(flat){
  return {pose(progress){
   const t=Math.max(0,Math.min(1,progress)),aspect=stage.clientWidth/stage.clientHeight;
   const fit=Math.max(flat?13.5:17.5,5.1/(Math.tan(PI/9)*aspect)),openDistance=fit/(VIEW_SETTINGS.zoom/100),r=lerp(fit*1.30,openDistance,t);
-  const az=VIEW_SETTINGS.azimuth*PI/180*t,elevation=lerp(55,VIEW_SETTINGS.elevation,t)*PI/180;
+  const az=(flat?0:PI)*(1-t)+VIEW_SETTINGS.azimuth*PI/180*t,elevation=lerp(55,VIEW_SETTINGS.elevation,t)*PI/180;
   const target=new T.Vector3(lerp(flat?W/4:0,0,t),lerp(.10,flat?1:2,t),lerp(D/2,flat?D/2:2,t));
   controls.target.copy(target);camera.position.copy(target).add(new T.Vector3(Math.sin(az)*Math.cos(elevation)*r,Math.sin(elevation)*r,Math.cos(az)*Math.cos(elevation)*r));
   controls.minAzimuthAngle=-Infinity;controls.maxAzimuthAngle=Infinity;controls.minDistance=fit*.55;controls.maxDistance=fit*1.6;
@@ -1500,7 +1509,7 @@ const backPivot=new T.Group();backPivot.position.set(0,.40,0);book.add(backPivot
 const backCover=sheet(W+.18,D+.1,coverMat,.075);backCover.position.z=-.43;backPivot.add(backCover);
 for(let i=0;i<26;i++){const p=sheet(W+.01*(i%3),D+.008*(i%3),plain,.014);p.position.set(-.004*(i%3),0,-.02-i*.016);backPivot.add(p);}
 const backdrop=sheet(W,D,plain);backPivot.add(backdrop);
-const spine=new T.Mesh(new T.CylinderGeometry(.47,.47,W+.1,24),bindingMat);spine.rotation.z=PI/2;spine.position.y=-.025;spine.castShadow=true;book.add(spine);decorateSpine(spine,W+.1,.47,.5);spine.scale.z=.38;spine.position.z=-.14;
+const spine=makeBindingRibbon(W+.18,'x');
 const contactMap=canvasTexture((ctx,w,h)=>{const g=ctx.createRadialGradient(w/2,h/2,2,w/2,h/2,w/2);g.addColorStop(0,'rgba(29,39,37,.30)');g.addColorStop(1,'rgba(29,39,37,0)');ctx.fillStyle=g;ctx.fillRect(0,0,w,h)},128,128);
 const contactMat=new T.MeshBasicMaterial({map:contactMap,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1});
 const barAxis=new T.Vector3(0,1,0),barVector=new T.Vector3();
@@ -1508,7 +1517,7 @@ const pages=[{...BOOK_CONFIG.cover,kind:'cover'},...BOOK_CONFIG.scenes.map(s=>({
 const spreads=pages.map((s,index)=>{
  const group=new T.Group();book.add(group);group.visible=false;
  const bg=s.illustrated?illustratedCover(s,W/D):texture(s.background?.texture||s.texture,(ctx,w,h)=>{if(s.artScene){const g=ctx.createLinearGradient(0,0,0,h);g.addColorStop(0,'#c9e1e5');g.addColorStop(1,'#f4eddd');ctx.fillStyle=g;ctx.fillRect(0,0,w,h);return;}ctx.fillStyle=s.background?.color||THEME.placeholder[index%THEME.placeholder.length];ctx.fillRect(0,0,w,h);ctx.strokeStyle='#ffffff70';ctx.lineWidth=2;ctx.strokeRect(40,40,w-80,h-80);ctx.fillStyle=THEME.ink;textBlock(ctx,s.kind==='scene'?'PHÔNG NỀN':s.title,80,h*.34,w-160,150,56,true);if(s.kind!=='scene')textBlock(ctx,s.text,80,h*.57,w-160,120,26,true);});
- if(s.kind!=='scene')bg.flipY=false;
+ let outerMat=null;if(s.kind!=='scene'){bg.flipY=true;const outer=bg.clone();outer.flipY=true;outer.repeat.x=-1;outer.offset.x=1;ownedTextures.push(outer);if(bg.image)outer.needsUpdate=true;outerMat=material('#ffffff',outer);if(s.illustrated){(bg.userData.readyCallbacks||(bg.userData.readyCallbacks=[])).push(()=>{outer.image=bg.image;outer.needsUpdate=true;requestRender();});}}
  const pageTex=texture(null,(ctx,w,h)=>{if(s.artScene){courtyard(ctx,w,h);return;}ctx.fillStyle=THEME.paper;ctx.fillRect(0,0,w,h);ctx.strokeStyle='#b6c1b8';ctx.beginPath();ctx.moveTo(80,h*.65);ctx.lineTo(w-80,h*.65);ctx.stroke();ctx.fillStyle=THEME.ink;ctx.font=`bold 22px ${THEME.font}`;ctx.fillText(s.title.toUpperCase(),80,h*.70);textBlock(ctx,s.kind==='scene'?s.text:'',80,h*.75,w-160,h*.19,23);ctx.font=`18px ${THEME.font}`;ctx.textAlign='right';ctx.fillText(String(index+1).padStart(2,'0'),w-45,h-27);});
  pageTex.flipY=false;
  const sorted=computeLayerLayout(s,'90').layers;
@@ -1528,7 +1537,7 @@ const spreads=pages.map((s,index)=>{
    const shadow=new T.Mesh(new T.PlaneGeometry(width*1.15,.6),contactMat);shadow.rotation.x=-PI/2;shadow.position.set(x,.024,depth+.10);group.add(shadow);
    return {config:l,width,height,depth,x,tabX,y,hinge,panel,links,r,riser,tabH,linkLength,shadow,objects:[hinge,tab,riser,...links.flatMap(p=>[p.a,p.b])],angle:0,velocity:0,target:0};
  });
- return {group,layers,bg,bgMat:material('#ffffff',bg),baseMat:material('#ffffff',pageTex),kind:s.kind,title:s.title};
+ return {group,layers,bg,outerMat,bgMat:material('#ffffff',bg),baseMat:material('#ffffff',pageTex),kind:s.kind,title:s.title};
 });
 // One sheet moves between two fixed stacks. The cover angle is independent.
 const turnGeometry=new T.BoxGeometry(W,THICK,D,24,1,64);
@@ -1553,7 +1562,7 @@ const syncTimeline=setupTimeline(pages.length,()=>transition?transition.from+(tr
 function applyPage(index){
  spreads.forEach((s,i)=>{s.group.visible=i===index;s.group.rotation.x=0;s.group.position.y=0;});
  active=spreads[index];backdrop.material=[active.bgMat,edgeMat];
- backCover.material=[active.kind==='scene'?coverMat:active.bgMat,giltMat];base.material=[active.baseMat,edgeMat];
+ backCover.material=[spreads[0].outerMat||active.bgMat,giltMat];base.material=[active.baseMat,edgeMat];
  liveSpreads=[{spread:active,angle:bookAngle,height:.40,z:0}];
 }
 function setUI(){$('gesture').textContent=current===0?'Bấm vào sách để mở · Kéo timeline để xem tiến độ':'Kéo góc trang để lật · Kéo vùng trống để xoay';const p=pages[current];$('sceneName').textContent=p.title;$('count').textContent=`${current+1} / ${pages.length}`;$('prev').disabled=current===0||!!transition;$('next').disabled=current===pages.length-1||!!transition;$('settingsBtn').disabled=!!transition;Array.from($('pages').children).forEach((b,i)=>{b.setAttribute('aria-current',String(current===i));b.disabled=!!transition;});$('corner').setAttribute('aria-label',current===pages.length-1?'Kéo góc trang để lật về trước':'Kéo góc trang để lật tiếp');}
@@ -1601,7 +1610,7 @@ function updateTransition(dt){
    const chosen=next.kind==='scene'?next:old.kind==='scene'?old:(p<.5?old:next);
    spreads.forEach(s=>s.group.visible=s===chosen);chosen.group.rotation.x=0;chosen.group.position.y=0;
    backdrop.material=[chosen.bgMat,edgeMat];base.material=[chosen.baseMat,edgeMat];
-   backCover.material=[(next.kind==='scene'?old:next.kind==='end'?spreads[0]:next).bgMat,edgeMat];
+   backCover.material=[(next.kind==='scene'?old:next.kind==='end'?spreads[0]:next).outerMat,edgeMat];
    liveSpreads=[{spread:chosen,angle:bookAngle,height:.03+.37*smooth(bookAngle/(OPEN*.18)),z:0}];turnLeaf.visible=false;
  }else{
    bookAngle=OPEN;phi=OPEN; // Invariant: turning a spread NEVER closes the book.
@@ -1621,7 +1630,7 @@ function updateTransition(dt){
    // Flat stacked paper remains hidden underneath the leaf until it clears.
    stationary.group.visible=turnAngle>.005;
    base.material=[stationary.baseMat,edgeMat];
-   backdrop.material=[(tr.direction>0?old:next).bgMat,edgeMat];backCover.material=[coverMat,giltMat];
+   backdrop.material=[(tr.direction>0?old:next).bgMat,edgeMat];backCover.material=[spreads[0].outerMat||coverMat,giltMat];
    turnLeaf.material=[edgeMat,edgeMat,moving.baseMat,stationary.bgMat,edgeMat,edgeMat];
    turnLeaf.visible=true;pendingGeometry=true;
  }
@@ -1721,7 +1730,7 @@ $('corner').addEventListener('pointerdown',dragStart);$('corner').addEventListen
 renderer.domElement.addEventListener('pointerdown',e=>{const r=$('corner').getBoundingClientRect();if(Math.hypot(e.clientX-(r.left+r.width/2),e.clientY-(r.top+r.height/2))<55)dragStart(e)},true);
 renderer.domElement.addEventListener('pointermove',dragMove);renderer.domElement.addEventListener('pointerup',e=>dragEnd(e));renderer.domElement.addEventListener('pointercancel',e=>dragEnd(e,true));
 function wake(){settledFrames=0;if(!document.hidden&&!raf){lastTime=performance.now();raf=requestAnimationFrame(tick)}}
-function tick(now){raf=0;inFrame=true;const delta=Math.max(0,Math.min((now-lastTime)/1000,1));lastTime=now;elapsed+=delta;const steps=Math.max(1,Math.ceil(delta/(1/120)));for(let i=0;i<steps;i++){updateTransition(delta/steps);updateLayers(delta/steps);}if(pendingGeometry&&turnLeaf.visible)deformPage();renderLayers();spine.scale.x=1-.8*Math.sin(bookAngle/OPEN*PI/2);spine.position.y=-.38*Math.sin(bookAngle/OPEN*PI/2);backPivot.position.y=.03+.37*smooth(bookAngle/(OPEN*.18));if(cameraAuto){controls.enableDamping=false;bookCamera.pose(bookAngle/OPEN);if(!transition){cameraAuto=false;controls.enableDamping=!reduced;}}syncTimeline();for(const s of spreads)fadeConstruction(s.group,transition&&s===spreads[transition.from]?oldLayerOpacity(transition.p):1);for(const c of liveSpreads){const a=c.angle;containConstruction(c.spread.group,a,new T.Plane(new T.Vector3(0,1,0),-.016),new T.Plane(new T.Vector3(0,-Math.cos(a),Math.sin(a)),c.height*Math.cos(a)-c.z*Math.sin(a)-.016));leafGuard.bind(c.spread.group,c.ceiling?-1:1,!!transition&&!transition.cover);}controls.update();projectCorner();renderer.render(scene,camera);frameCount++;frameTime+=delta;stage.dataset.progress=transition?transition.p.toFixed(4):'idle';stage.dataset.target=transition?String(transition.target):'';stage.dataset.bookAngle=bookAngle.toFixed(6);stage.dataset.turnAngle=turnAngle.toFixed(6);stage.dataset.engine='single-leaf-v2';
+function tick(now){raf=0;inFrame=true;const delta=Math.max(0,Math.min((now-lastTime)/1000,1));lastTime=now;elapsed+=delta;const steps=Math.max(1,Math.ceil(delta/(1/120)));for(let i=0;i<steps;i++){updateTransition(delta/steps);updateLayers(delta/steps);}if(pendingGeometry&&turnLeaf.visible)deformPage();renderLayers();positionBindingRibbon(spine,[-.48,-.03],[.03+.37*smooth(bookAngle/(OPEN*.18))+.43*Math.cos(bookAngle),-.43*Math.sin(bookAngle)],.16);backPivot.position.y=.03+.37*smooth(bookAngle/(OPEN*.18));if(cameraAuto){controls.enableDamping=false;bookCamera.pose(bookAngle/OPEN);if(!transition){cameraAuto=false;controls.enableDamping=!reduced;}}syncTimeline();for(const s of spreads)fadeConstruction(s.group,transition&&s===spreads[transition.from]?oldLayerOpacity(transition.p):1);for(const c of liveSpreads){const a=c.angle;containConstruction(c.spread.group,a,new T.Plane(new T.Vector3(0,1,0),-.016),new T.Plane(new T.Vector3(0,-Math.cos(a),Math.sin(a)),c.height*Math.cos(a)-c.z*Math.sin(a)-.016));leafGuard.bind(c.spread.group,c.ceiling?-1:1,!!transition&&!transition.cover);}controls.update();projectCorner();renderer.render(scene,camera);frameCount++;frameTime+=delta;stage.dataset.progress=transition?transition.p.toFixed(4):'idle';stage.dataset.target=transition?String(transition.target):'';stage.dataset.bookAngle=bookAngle.toFixed(6);stage.dataset.turnAngle=turnAngle.toFixed(6);stage.dataset.engine='single-leaf-v2';
  // Adaptive resolution keeps the 2048 shadow map and reduces fill cost first.
  if(frameCount>120&&frameTime/frameCount>1/43&&renderer.getPixelRatio()>1){renderer.setPixelRatio(Math.max(1,renderer.getPixelRatio()-.25));renderer.setSize(stage.clientWidth,stage.clientHeight,false);frameCount=0;frameTime=0;}
  const moving=transition||drag||liveSpreads.some(c=>c.spread.layers.some(l=>Math.abs(l.velocity)>.002||Math.abs(l.angle-l.target)>.002));
@@ -1762,7 +1771,7 @@ function runFlatBook(){
  const coverR=pageMesh(coverMat,coverMat,true),coverL=pageMesh(coverMat,coverMat,true);coverR.position.y=-.48;coverL.position.y=.48;rightStack.add(coverR);leftStack.add(coverL);
  for(let j=0;j<27;j++){const a=pageMesh(plain),b=pageMesh(plain);a.position.y=-.445+j*.016;b.position.y=-a.position.y;rightStack.add(a);leftStack.add(b);}
  const rightPage=pageMesh(plain),leftPage=pageMesh(plain);rightPage.position.y=.015;leftPage.position.y=-.015;rightStack.add(rightPage);leftStack.add(leftPage);
- const spineFlat=new T.Mesh(new T.CylinderGeometry(.49,.49,D+.10,24),bindingMat);spineFlat.rotation.x=PI/2;spineFlat.position.set(0,-.035,D/2);book.add(spineFlat);decorateSpine(spineFlat,D+.1,.49,.75);spineFlat.scale.x=.36;
+ const spineFlat=makeBindingRibbon(D,'z');
  const flatContact=canvasTexture((ctx,w,h)=>{const g=ctx.createRadialGradient(w/2,h/2,0,w/2,h/2,w/2);g.addColorStop(0,'rgba(35,45,40,.23)');g.addColorStop(1,'rgba(35,45,40,0)');ctx.fillStyle=g;ctx.fillRect(0,0,w,h)},128,128);
  const contactMaterial=new T.MeshBasicMaterial({map:flatContact,transparent:true,depthWrite:false});
  function pageTexture(s,left){
@@ -1876,7 +1885,7 @@ function runFlatBook(){
  $('corner').addEventListener('pointerdown',down);$('corner').addEventListener('pointermove',move);$('corner').addEventListener('pointerup',e=>up(e));$('corner').addEventListener('pointercancel',e=>up(e,true));$('corner').onclick=e=>{if(e.detail===0)begin(index===entries.length-1?index-1:index+1)};
  renderer.domElement.addEventListener('pointerdown',e=>{const r=$('corner').getBoundingClientRect();if(Math.hypot(e.clientX-(r.left+r.width/2),e.clientY-(r.top+r.height/2))<52)down(e)},true);renderer.domElement.addEventListener('pointermove',move);renderer.domElement.addEventListener('pointerup',e=>up(e));renderer.domElement.addEventListener('pointercancel',e=>up(e,true));
  function wakeFlat(){idle=0;if(!document.hidden&&!frame){last=performance.now();frame=requestAnimationFrame(tickFlat)}}
- function tickFlat(now){frame=0;rendering=true;const dt=clamp((now-last)/1000,0,1);last=now;advance(dt);spineFlat.scale.z=1-.82*Math.sin(openAngle/2);if(camAuto){controls.enableDamping=false;camFlat.pose(openAngle/PI);if(!motion){camAuto=false;controls.enableDamping=!reduced;}}syncFlatTimeline();for(const c of visibleRigs)updateRig(c.rig,c.beta,c.rotation);for(const r of rigs)fadeConstruction(r.group,motion&&r===rigs[motion.from]?oldLayerOpacity(motion.p):1);for(const c of visibleRigs){const a=c.rotation,b=a+c.beta,n0=new T.Vector3(-Math.sin(a),Math.cos(a),0),n1=new T.Vector3(Math.sin(b),-Math.cos(b),0);containConstruction(c.rig.group,c.beta,new T.Plane(n0,-ROOT*n0.y-.01),new T.Plane(n1,-ROOT*n1.y-.01));flatGuard.bind(c.rig.group,c.rotation>0?1:-1,!!motion&&!motion.cover);}controls.update();
+ function tickFlat(now){frame=0;rendering=true;const dt=clamp((now-last)/1000,0,1);last=now;advance(dt);positionBindingRibbon(spineFlat,[.035,-.48],[-.035-.48*Math.sin(openAngle),leftStack.position.y+.48*Math.cos(openAngle)],.17);if(camAuto){controls.enableDamping=false;camFlat.pose(openAngle/PI);if(!motion){camAuto=false;controls.enableDamping=!reduced;}}syncFlatTimeline();for(const c of visibleRigs)updateRig(c.rig,c.beta,c.rotation);for(const r of rigs)fadeConstruction(r.group,motion&&r===rigs[motion.from]?oldLayerOpacity(motion.p):1);for(const c of visibleRigs){const a=c.rotation,b=a+c.beta,n0=new T.Vector3(-Math.sin(a),Math.cos(a),0),n1=new T.Vector3(Math.sin(b),-Math.cos(b),0);containConstruction(c.rig.group,c.beta,new T.Plane(n0,-ROOT*n0.y-.01),new T.Plane(n1,-ROOT*n1.y-.01));flatGuard.bind(c.rig.group,c.rotation>0?1:-1,!!motion&&!motion.cover);}controls.update();
   const point=motion&&!motion.cover?movingTip.clone():new T.Vector3(PW-.1,.1,D-.1);book.localToWorld(point);point.project(camera);
   $('corner').style.transform=`translate(${clamp((point.x*.5+.5)*stage.clientWidth-22,4,stage.clientWidth-48)}px,${clamp((-point.y*.5+.5)*stage.clientHeight-22,4,stage.clientHeight-48)}px)`;$('corner').style.visibility=motion&&!held?'hidden':'visible';
   stage.dataset.engine='vfold-180-v1';stage.dataset.bookAngle=openAngle.toFixed(6);stage.dataset.turnAngle=theta.toFixed(6);stage.dataset.progress=motion?motion.p.toFixed(4):'idle';stage.dataset.layers=String(currentRig.layers.length);
