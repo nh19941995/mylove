@@ -69,7 +69,7 @@ BOOK_CONFIG.scenes[0]={"title":"Góc sân nhà","text":"","artScene":true,"artRe
 BOOK_CONFIG.reservePageCount=20;
 for(let i=0;i<BOOK_CONFIG.reservePageCount;i++)BOOK_CONFIG.scenes.push({id:'reserve-'+(i+1),title:'Trang dự bị '+String(i+1).padStart(2,'0'),text:'',reserved:true,background:{texture:null,color:'#eee4ce'},layers:[]});
 const THEME = {
-  paper:'#eeeae0', table:'#f3f2eb', edge:'#fffdf5', cover:'#704020', gilt:'#d6b46d', binding:'#472511', ink:'#304549', font:'Arial, sans-serif',
+  paper:'#eeeae0', table:'#f3f2eb', edge:'#fffdf5', cover:'#203d58', gilt:'#b9ac88', binding:'#192f47', ink:'#304549', font:'Arial, sans-serif',
   placeholder:['#b9cbd0','#c9c4b8','#aebdb6','#bac2ca'],
   light:{ui:'#f4f5f3',ink:'#283b3c',panel:'#fffffff0',line:'#d3ddda',accent:'#356b63',muted:'#627471'},
   dark:{ui:'#182322',ink:'#e1ebe6',panel:'#243431f5',line:'#41544f',accent:'#5c8b7d',muted:'#b0c3bc'}
@@ -1194,7 +1194,7 @@ function textBlock(ctx,text,x,y,width,height,size=30,center=false){let lines;do{
 function texture(source,draw,crop=null){if(typeof source==='function')return canvasTexture(source);const tx=canvasTexture(draw);if(typeof source==='string'&&/^data:image\//i.test(source)){const im=new Image();im.onload=()=>{const c=tx.image,ctx=c.getContext('2d');ctx.clearRect(0,0,c.width,c.height);if(crop)ctx.drawImage(im,crop[0]*im.width,crop[1]*im.height,crop[2]*im.width,crop[3]*im.height,0,0,c.width,c.height);else ctx.drawImage(im,0,0,c.width,c.height);tx.userData.imageReady=true;tx.needsUpdate=true;for(const ready of tx.userData.readyCallbacks||[])ready();requestRender()};im.onerror=()=>console.warn('Texture data URI không hợp lệ; giữ placeholder.');im.src=source;}return tx;}
 function leatherGround(ctx,w,h,color=THEME.cover){
  ctx.fillStyle=color;ctx.fillRect(0,0,w,h);let seed=8917;
- for(let i=0;i<18000;i++){seed=(seed*16807)%2147483647;const x=seed%w;seed=(seed*16807)%2147483647;const y=seed%h;ctx.fillStyle=i%2?'rgba(255,191,108,.055)':'rgba(29,10,4,.10)';ctx.fillRect(x,y,1+seed%3,1+seed%2);}
+ for(let i=0;i<18000;i++){seed=(seed*16807)%2147483647;const x=seed%w;seed=(seed*16807)%2147483647;const y=seed%h;ctx.fillStyle=i%2?'rgba(190,210,229,.045)':'rgba(5,16,32,.08)';ctx.fillRect(x,y,1+seed%3,1+seed%2);}
 }
 function goldRosette(ctx,x,y,r){
  ctx.save();ctx.translate(x,y);ctx.strokeStyle=THEME.gilt;ctx.fillStyle=THEME.gilt;ctx.lineWidth=1.6;
@@ -1233,13 +1233,25 @@ function material(color,map=null,trans=false){return new T.MeshStandardMaterial(
 const leatherMap=canvasTexture((ctx,w,h)=>{leatherGround(ctx,w,h);coverFrame(ctx,w,h);goldRosette(ctx,w/2,h/2,h*.12);});
 const edgeMat=material(THEME.edge),plain=material(THEME.paper),coverMat=material('#ffffff',leatherMap);
 const giltMat=material(THEME.gilt);giltMat.metalness=.45;giltMat.roughness=.5;
-const bindingMap=canvasTexture((ctx,w,h)=>{
- leatherGround(ctx,w,h,THEME.binding);ctx.strokeStyle=THEME.gilt;
- for(let i=0;i<6;i++){const y=i*h/6;ctx.lineWidth=3;ctx.strokeRect(w*.08,y+7,w*.84,h/6-14);ctx.lineWidth=1;ctx.strokeRect(w*.12,y+12,w*.76,h/6-24);goldRosette(ctx,w/2,y+h/12,Math.min(w*.28,h/18));}
-},256,1536);
-const bindingMat=material('#ffffff',bindingMap);
-function decorateSpine(mesh,length,radius){
- for(const t of [-.48,-.33,-.16,0,.16,.33,.48]){const band=new T.Mesh(new T.TorusGeometry(radius+.006,.012,6,24),giltMat);band.rotation.x=PI/2;band.position.y=length*t;mesh.add(band);}
+const bindingMat=material(THEME.binding);
+function decorateSpine(mesh,length,radius,centerU){
+ const circumference=2*PI*radius;
+ const map=canvasTexture((ctx,w,h)=>{
+  leatherGround(ctx,w,h,THEME.binding);
+  // Draw in book units, so a motif is round rather than stretched by cylinder UVs.
+  ctx.save();ctx.scale(w/circumference,h/length);ctx.strokeStyle=THEME.gilt;
+  const cx=centerU*circumference,half=.24;
+  for(let i=0;i<6;i++){
+   const a=length*(.02+i*.16),b=length*(.02+(i+1)*.16),cy=(a+b)/2;
+   ctx.lineWidth=.009;ctx.strokeRect(cx-half,a+.045,half*2,b-a-.09);
+   ctx.save();ctx.translate(cx,cy);ctx.scale(.13,.13);
+   // Compact symmetric lotus, centred between adjacent raised bands.
+   ctx.lineWidth=.065;ctx.beginPath();ctx.moveTo(0,1);ctx.bezierCurveTo(-.85,.3,-.5,-.65,0,-1);ctx.bezierCurveTo(.5,-.65,.85,.3,0,1);ctx.moveTo(0,1);ctx.bezierCurveTo(-1,.8,-1.15,-.2,-.65,-.4);ctx.moveTo(0,1);ctx.bezierCurveTo(1,.8,1.15,-.2,.65,-.4);ctx.stroke();ctx.restore();
+  }
+  ctx.restore();
+ },1024,2048);
+ mesh.material=[material('#ffffff',map),bindingMat,bindingMat];
+ for(const t of [-.48,-.32,-.16,0,.16,.32,.48]){const band=new T.Mesh(new T.TorusGeometry(radius+.004,.009,6,32),giltMat);band.rotation.x=PI/2;band.position.y=length*t;mesh.add(band);}
 }
 
 // Build the thin paper edge around the alpha silhouette, including disconnected
@@ -1490,7 +1502,7 @@ const backPivot=new T.Group();backPivot.position.set(0,.40,0);book.add(backPivot
 const backCover=sheet(W+.18,D+.1,coverMat,.075);backCover.position.z=-.43;backPivot.add(backCover);
 for(let i=0;i<26;i++){const p=sheet(W+.01*(i%3),D+.008*(i%3),plain,.014);p.position.set(-.004*(i%3),0,-.02-i*.016);backPivot.add(p);}
 const backdrop=sheet(W,D,plain);backPivot.add(backdrop);
-const spine=new T.Mesh(new T.CylinderGeometry(.47,.47,W+.1,24),bindingMat);spine.rotation.z=PI/2;spine.position.y=-.025;spine.castShadow=true;book.add(spine);decorateSpine(spine,W+.1,.47);spine.scale.z=.38;spine.position.z=-.14;
+const spine=new T.Mesh(new T.CylinderGeometry(.47,.47,W+.1,24),bindingMat);spine.rotation.z=PI/2;spine.position.y=-.025;spine.castShadow=true;book.add(spine);decorateSpine(spine,W+.1,.47,.5);spine.scale.z=.38;spine.position.z=-.14;
 const contactMap=canvasTexture((ctx,w,h)=>{const g=ctx.createRadialGradient(w/2,h/2,2,w/2,h/2,w/2);g.addColorStop(0,'rgba(29,39,37,.30)');g.addColorStop(1,'rgba(29,39,37,0)');ctx.fillStyle=g;ctx.fillRect(0,0,w,h)},128,128);
 const contactMat=new T.MeshBasicMaterial({map:contactMap,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1});
 const barAxis=new T.Vector3(0,1,0),barVector=new T.Vector3();
@@ -1752,7 +1764,7 @@ function runFlatBook(){
  const coverR=pageMesh(coverMat,coverMat,true),coverL=pageMesh(coverMat,coverMat,true);coverR.position.y=-.48;coverL.position.y=.48;rightStack.add(coverR);leftStack.add(coverL);
  for(let j=0;j<27;j++){const a=pageMesh(plain),b=pageMesh(plain);a.position.y=-.445+j*.016;b.position.y=-a.position.y;rightStack.add(a);leftStack.add(b);}
  const rightPage=pageMesh(plain),leftPage=pageMesh(plain);rightPage.position.y=.015;leftPage.position.y=-.015;rightStack.add(rightPage);leftStack.add(leftPage);
- const spineFlat=new T.Mesh(new T.CylinderGeometry(.49,.49,D+.10,24),bindingMat);spineFlat.rotation.x=PI/2;spineFlat.position.set(0,-.035,D/2);book.add(spineFlat);decorateSpine(spineFlat,D+.1,.49);spineFlat.scale.x=.36;
+ const spineFlat=new T.Mesh(new T.CylinderGeometry(.49,.49,D+.10,24),bindingMat);spineFlat.rotation.x=PI/2;spineFlat.position.set(0,-.035,D/2);book.add(spineFlat);decorateSpine(spineFlat,D+.1,.49,.75);spineFlat.scale.x=.36;
  const flatContact=canvasTexture((ctx,w,h)=>{const g=ctx.createRadialGradient(w/2,h/2,0,w/2,h/2,w/2);g.addColorStop(0,'rgba(35,45,40,.23)');g.addColorStop(1,'rgba(35,45,40,0)');ctx.fillStyle=g;ctx.fillRect(0,0,w,h)},128,128);
  const contactMaterial=new T.MeshBasicMaterial({map:flatContact,transparent:true,depthWrite:false});
  function pageTexture(s,left){
